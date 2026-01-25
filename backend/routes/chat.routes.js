@@ -1,73 +1,68 @@
+// routes/chat.routes.js
 import express from "express";
-import Message from "../models/Message.js";
-import User from "../models/User.js";
-import authMiddleware from "../middleware/auth.middleware.js";
+import DirectChat from "../models/DirectChat.js";
+import { authMiddleware } from "../middleware/auth.middleware.js";
 
 const router = express.Router();
 
-// Get all users except current user
-router.get("/users", authMiddleware, async (req, res) => {
+router.use(authMiddleware);
+
+// Get all direct chats for current user
+router.get("/direct", async (req, res) => {
   try {
-    const users = await User.find({ _id: { $ne: req.userId } })
-      .select("username email")
-      .sort({ username: 1 });
-
-    console.log(`👥 Found ${users.length} users`);
-    res.json(users);
-  } catch (error) {
-    console.error("❌ Get users error:", error);
-    res.status(500).json({ message: "Server error", error: error.message });
-  }
-});
-
-// Get messages between two users
-router.get("/messages/:userId", authMiddleware, async (req, res) => {
-  try {
-    const { userId } = req.params;
-
-    const messages = await Message.find({
-      $or: [
-        { sender: req.userId, receiver: userId },
-        { sender: userId, receiver: req.userId },
-      ],
+    const chats = await DirectChat.find({
+      participants: req.userId
     })
-      .sort({ createdAt: 1 }) // Use createdAt instead of timestamp
-      .limit(100)
-      .lean(); // Use lean for better performance
+    .populate('participants', 'username email avatar status lastSeen')
+    .populate({
+      path: 'lastMessage',
+      populate: {
+        path: 'sender',
+        select: 'username'
+      }
+    })
+    .sort({ lastActivity: -1 });
 
-    // Normalize message format
-    const formattedMessages = messages.map((msg) => ({
-      _id: msg._id.toString(),
-      sender: msg.sender.toString(),
-      receiver: msg.receiver.toString(),
-      content: msg.content,
-      createdAt: msg.createdAt || msg.timestamp,
-      read: msg.read,
-    }));
-
-    console.log(`💬 Found ${messages.length} messages`);
-    res.json(formattedMessages);
+    console.log(`💬 Found ${chats.length} direct chats`);
+    res.json(chats);
   } catch (error) {
-    console.error("❌ Get messages error:", error);
-    res.status(500).json({ message: "Server error", error: error.message });
+    console.error('❌ Get direct chats error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Error fetching chats'
+    });
   }
 });
 
-// Mark messages as read
-router.put("/messages/read/:userId", authMiddleware, async (req, res) => {
+// Create or get direct chat with a user
+router.post("/direct", async (req, res) => {
   try {
-    const { userId } = req.params;
+    const { userId } = req.body;
 
-    const result = await Message.updateMany(
-      { sender: userId, receiver: req.userId, read: false },
-      { $set: { read: true } }
-    );
+    if (!userId) {
+      return res.status(400).json({
+        success: false,
+        message: 'User ID is required'
+      });
+    }
 
-    console.log(`✅ Marked ${result.modifiedCount} messages as read`);
-    res.json({ message: "Messages marked as read", count: result.modifiedCount });
+    if (userId === req.userId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot create chat with yourself'
+      });
+    }
+
+    const chat = await DirectChat.findOrCreate(req.userId, userId);
+    
+    console.log(`✅ Direct chat created/found: ${chat._id}`);
+    res.json(chat);
   } catch (error) {
-    console.error("❌ Mark read error:", error);
-    res.status(500).json({ message: "Server error", error: error.message });
+    console.error('❌ Create direct chat error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Error creating chat'
+    });
   }
 });
 
